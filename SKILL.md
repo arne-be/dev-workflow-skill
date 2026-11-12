@@ -14,6 +14,8 @@ Every code change runs through this pipeline. You (the main session) are the **o
 
 Run the steps strictly in order; each step's output is the next step's input. Give a one-line status update to the user after each step.
 
+**Impact level** (Low / Medium / High, step 1) decides how much of the pipeline runs, so small changes stay cheap and risky ones get a human checkpoint. Classify explicitly, say the level in the status update with a one-line reason, and record it in the PR body. **When in doubt, take the higher level. Move up mid-task, never down.**
+
 **Skill split:** ponytail decides *what* gets built (steps 1–3); Karpathy guards *how* it's changed and checked (steps 3–5). The ponytail plugin's hooks already inject it into every subagent, so the briefs only name it where a step leans on it. The review deliberately uses Karpathy, not `ponytail-review`, so the implementer isn't reviewed by its own rulebook.
 
 ## 0. Set up the worktree (orchestrator)
@@ -49,6 +51,22 @@ Never work in the main checkout and never commit to the default branch.
 
 If the user already has a plan (plan mode, pasted, a ticket), write it to `$PLAN`. Otherwise write a first draft from the request yourself.
 
+**Classify the impact level.** After a quick look at the code the change touches, check from the top; the first level that matches wins:
+
+- **High:** blast radius or hard to reverse. Any one is enough and overrides everything else: data schema, migration or stored data; a public API or a contract between services; auth, security, secrets, money or personal data; infrastructure, CI, deploy or dependencies; a new service or app; any effect a `git revert` doesn't undo (external systems, sent messages, deleted data).
+- **Medium:** uncertainty or spread. Any one: a new feature, function, endpoint or screen; a refactor; touches more than one module or subsystem; more than one sensible approach, open questions, or no existing pattern to follow.
+- **Low:** none of the above. One module, an existing pattern, a clear approach: a typo, copy or config value, a bug with a known root cause, a small addition that copies existing code.
+
+Size alone doesn't decide: a 300-line rename inside one module is Low; a one-line change to an auth check is High.
+
+| Level | Plan | Grill (step 2) | Human checkpoint | Review (step 4) |
+|---|---|---|---|---|
+| Low | you write a short plan | skip | none | simple (you) |
+| Medium | Plan agent | yes | only for escalations | full (subagent) |
+| High | Plan agent | yes | confirm the plan before step 3 | full (subagent) |
+
+Low: write `$PLAN` yourself (goal, files to change, the existing pattern it follows, how to verify), skip the Plan agent and step 2, and go to step 3. Medium and High: continue below.
+
 Launch an `Agent` with `subagent_type: "Plan"`:
 > Review and improve the implementation plan at `$PLAN` for the codebase at `$WT`. Read the code it touches and the code it should touch but doesn't. Check names, signatures, callers and existing patterns against the real code. Load the skill `ponytail:ponytail` and run each planned change through its ladder (needed at all? already in this codebase? stdlib/platform? installed dependency?); name the existing helper, pattern or dependency each step reuses, and cut steps nobody asked for. Return the full revised plan in markdown: goal, success criteria (how we'll verify it works), step-by-step changes with file paths, risks, and a list of open questions. Don't implement anything.
 
@@ -66,12 +84,21 @@ Launch an `Agent` (general-purpose):
 
 If there are escalations: ask the user with `AskUserQuestion` (recommended option first), write their answers into `$PLAN`, then continue. No escalations → continue without stopping.
 
+High: before step 3, show the user the plan in a few lines (goal, what changes, the High trigger, risks) and ask with `AskUserQuestion` to confirm it or change it. Fold the answer into `$PLAN`.
+
 ## 3. Implement — general-purpose subagent
 
 Launch an `Agent` (general-purpose):
-> Implement the plan at `$PLAN` in the worktree `$WT` (branch `$BRANCH`). Follow the plan; if reality forces a deviation, make the smallest sensible one and note it. Follow `ponytail:ponytail` (full level) for the code itself: reuse before writing, smallest complete diff, every caller covered. Also load `overfly-skills:karpathy-coding-guidelines` and keep to its Surgical Changes rule: match the surrounding code style, don't touch adjacent code, every changed line traces to the plan. Verify against the plan's success criteria by actually running things (tests, typecheck, lint, the app/script where relevant). Commit in logical commits on `$BRANCH` (don't push). Reply with: what changed (files), deviations from the plan, verification commands and their results, anything left unverified.
+> Implement the plan at `$PLAN` in the worktree `$WT` (branch `$BRANCH`). Follow the plan; if reality forces a deviation, make the smallest sensible one and note it. Follow `ponytail:ponytail` (full level) for the code itself: reuse before writing, smallest complete diff, every caller covered. Also load `overfly-skills:karpathy-coding-guidelines` and keep to its Surgical Changes rule: match the surrounding code style, don't touch adjacent code, every changed line traces to the plan. Verify against the plan's success criteria by actually running things (tests, typecheck, lint, the app/script where relevant). Commit in logical commits on `$BRANCH` (don't push). The plan is classified `<level>`; if the work turns out to need more (another module, a different approach, or schema / API contract / auth / secrets / infra / dependencies when the level isn't High), stop there and report it instead of finishing. Reply with: what changed (files), deviations from the plan, verification commands and their results, anything left unverified.
+
+If the implementer stops on a bigger-than-planned change: move the level up, run the steps the new level adds (plan review and grill, the High checkpoint), then send the implementer back to continue.
 
 ## 4. Review — general-purpose subagent
+
+**Re-check the level on the actual diff** (`git -C $WT diff --stat origin/$BASE...HEAD`): which modules it touches, and whether any High trigger from step 1 shows up. Move the level up if the diff is bigger than the plan was; never down. A Low task that moves up gets the full review here. Planning is already behind it, so it doesn't rerun steps 1–2.
+
+- **Low:** simple review. Also require that the implementer reported no deviations and its verification passed; otherwise do the full review. Read the diff yourself and check it against the same list as the full review (plan traceability, unrelated edits, speculative code, bugs, reimplemented helpers, real verification). Findings go to step 5 as usual.
+- **Medium and High:** full review, below.
 
 Launch an `Agent` (general-purpose), fresh context, review only:
 > Load the skill `overfly-skills:karpathy-coding-guidelines` via the Skill tool. Review the diff `git -C $WT diff origin/$BASE...HEAD` against those guidelines and against the plan at `$PLAN`. Look for: overcomplication and speculative code, changes not traceable to the plan, unrelated edits, unstated assumptions, missing or fake verification, bugs, and code that reimplements an existing helper, the stdlib or an installed dependency. **Do not edit files.** Reply with a numbered findings list, each with `file:line`, severity (must-fix / should-fix / nit), the problem, and the concrete fix. Say "no findings" if clean.
@@ -87,7 +114,7 @@ If must-fix items were skipped or verification fails, run one more review (step 
 
 ## 6. Open the PR (orchestrator)
 
-Push the branch and open the PR yourself, without asking first and without handing Arne a `!` command. Only if auto-mode blocks the push or the PR call, say so and hand over the exact command. Arne merges: never merge a PR yourself unless he names it explicitly ("merge 12"). Repo settings, rulesets and branch deletion on GitHub also stay with him.
+Push the branch and open the PR yourself, without asking first and without handing Arne a `!` command. Only if auto-mode blocks the push or the PR call, say so and hand over the exact command. Arne merges: never merge a PR yourself unless he names it explicitly ("merge 12"). On "merge N", if the only blocker is the missing review approval (his own PRs can't be approved by him), merge with `gh pr merge N --squash --admin`; only with all required checks green, never past a red check. Repo settings, rulesets and branch deletion on GitHub also stay with him.
 
 ```bash
 git -C "$WT" push -u origin "$BRANCH"
@@ -96,8 +123,9 @@ gh pr create --repo <owner/repo> --head "$BRANCH" --base "$BASE" --title "<title
 
 PR body (write to a file in your scratchpad):
 - **Summary** — what and why, 2–4 bullets
+- **Impact level** — Low / Medium / High with its one-line reason, and any move up during the task (when and why)
 - **Key decisions** — from the plan's `## Decisions` (only the ones a reviewer should know)
-- **Review** — Karpathy review findings and how each was handled (fixed / skipped + reason)
+- **Review** — review findings and how each was handled (fixed / skipped + reason)
 - **Verification** — commands run and results; anything not verified, stated plainly
 - **Open points** — deviations, follow-ups
 - the attribution line from the system reminder
