@@ -45,7 +45,7 @@ Then make the worktree runnable:
 
 Never work in the main checkout and never commit to the default branch.
 
-**Every subagent brief must include:** the absolute `$WT` path ("work only inside this directory; use absolute paths or `git -C $WT`"), the `$PLAN` path, the base branch, and the build/test/lint commands.
+**Every subagent brief must include:** the absolute `$WT` path ("work only inside this directory; use absolute paths or `git -C $WT`"), the `$PLAN` path, the base branch, the build/test/lint commands, and the line "Do not call the advisor tool." (Each advisor call sends the agent's whole context uncached to a more expensive model; the orchestrator is the only one that consults it.)
 
 ## 1. Plan review — `Plan` subagent
 
@@ -89,7 +89,7 @@ High: before step 3, show the user the plan in a few lines (goal, what changes, 
 ## 3. Implement — general-purpose subagent
 
 Launch an `Agent` (general-purpose):
-> Implement the plan at `$PLAN` in the worktree `$WT` (branch `$BRANCH`). Follow the plan; if reality forces a deviation, make the smallest sensible one and note it. Follow `ponytail:ponytail` (full level) for the code itself: reuse before writing, smallest complete diff, every caller covered. Also load `overfly-skills:karpathy-coding-guidelines` and keep to its Surgical Changes rule: match the surrounding code style, don't touch adjacent code, every changed line traces to the plan. Verify against the plan's success criteria by actually running things (tests, typecheck, lint, the app/script where relevant). Commit in logical commits on `$BRANCH` (don't push). The plan is classified `<level>`; if the work turns out to need more (another module, a different approach, or schema / API contract / auth / secrets / infra / dependencies when the level isn't High), stop there and report it instead of finishing. Reply with: what changed (files), deviations from the plan, verification commands and their results, anything left unverified.
+> Implement the plan at `$PLAN` in the worktree `$WT` (branch `$BRANCH`). Follow the plan; if reality forces a deviation, make the smallest sensible one and note it. Follow `ponytail:ponytail` (full level) for the code itself: reuse before writing, smallest complete diff, every caller covered. Also load `overfly-skills:karpathy-coding-guidelines` and keep to its Surgical Changes rule: match the surrounding code style, don't touch adjacent code, every changed line traces to the plan. Verify against the plan's success criteria with targeted checks: the tests for the files you touched, plus the app/script where relevant. Don't run the full test suite, typecheck or build; the orchestrator runs those once, after the review. Commit in logical commits on `$BRANCH` (don't push). The plan is classified `<level>`; if the work turns out to need more (another module, a different approach, or schema / API contract / auth / secrets / infra / dependencies when the level isn't High), stop there and report it instead of finishing. Reply with: what changed (files), deviations from the plan, verification commands and their results, anything left unverified.
 
 If the implementer stops on a bigger-than-planned change: move the level up, run the steps the new level adds (plan review and grill, the High checkpoint), then send the implementer back to continue.
 
@@ -101,20 +101,22 @@ If the implementer stops on a bigger-than-planned change: move the level up, run
 - **Medium and High:** full review, below.
 
 Launch an `Agent` (general-purpose), fresh context, review only:
-> Load the skill `overfly-skills:karpathy-coding-guidelines` via the Skill tool. Review the diff `git -C $WT diff origin/$BASE...HEAD` against those guidelines and against the plan at `$PLAN`. Look for: overcomplication and speculative code, changes not traceable to the plan, unrelated edits, unstated assumptions, missing or fake verification, bugs, and code that reimplements an existing helper, the stdlib or an installed dependency. **Do not edit files.** Reply with a numbered findings list, each with `file:line`, severity (must-fix / should-fix / nit), the problem, and the concrete fix. Say "no findings" if clean.
+> Load the skill `overfly-skills:karpathy-coding-guidelines` via the Skill tool. Review the diff `git -C $WT diff origin/$BASE...HEAD` against those guidelines and against the plan at `$PLAN`. Look for: overcomplication and speculative code, changes not traceable to the plan, unrelated edits, unstated assumptions, missing or fake verification (targeted checks are expected; the full suite runs later), bugs, and code that reimplements an existing helper, the stdlib or an installed dependency. **Do not edit files.** Reply with a numbered findings list, each with `file:line`, severity (must-fix / should-fix / nit), the problem, and the concrete fix. Say "no findings" if clean.
 
 ## 5. Fix — general-purpose subagent
 
 Skip if the review had no must-fix or should-fix findings.
 
 Launch an `Agent` (general-purpose):
-> In worktree `$WT` (branch `$BRANCH`), apply these review findings: <paste findings>. Fix all must-fix and should-fix items; fix nits only if trivial. If you disagree with a finding, skip it and say why. Keep to Karpathy's Surgical Changes rule: change only what the findings require, nothing adjacent. Re-run the verification (tests, typecheck, lint). Commit the fixes. Reply with: per finding fixed/skipped (+ reason), and verification results.
+> In worktree `$WT` (branch `$BRANCH`), apply these review findings: <paste findings>. Fix all must-fix and should-fix items; fix nits only if trivial. If you disagree with a finding, skip it and say why. Keep to Karpathy's Surgical Changes rule: change only what the findings require, nothing adjacent. Re-run the targeted checks for the files you changed (not the full suite). Commit the fixes. Reply with: per finding fixed/skipped (+ reason), and verification results.
 
 If must-fix items were skipped or verification fails, run one more review (step 4) → fix (step 5) round. After that, stop looping and report what's still open in the PR.
 
 ## 6. Open the PR (orchestrator)
 
-Push the branch and open the PR yourself, without asking first and without handing Arne a `!` command. Only if auto-mode blocks the push or the PR call, say so and hand over the exact command. Arne merges: never merge a PR yourself unless he names it explicitly ("merge 12"). On "merge N", if the only blocker is the missing review approval (his own PRs can't be approved by him), merge with `gh pr merge N --squash --admin`; only with all required checks green, never past a red check. Repo settings, rulesets and branch deletion on GitHub also stay with him.
+**Full checks, once per task.** Before pushing, run the repo's full checks (lint, typecheck, tests, build: whatever its CI requires) yourself in `$WT`, as one `Bash` call with `run_in_background: true`. Subagents never run them: a subagent's cache expires after 5 minutes, so every long run makes it rewrite its whole context. If a check fails, send the failures to a fix subagent (step 5 brief), then re-run only the failing checks.
+
+Push the branch and open the PR yourself, without asking first and without handing Arne a `!` command. Only if auto-mode blocks the push or the PR call, say so and hand over the exact command. Arne merges: never merge a PR yourself unless he names it explicitly ("merge 12"). On "merge N", if the only blocker is the missing review approval (his own PRs can't be approved by him), merge with `gh pr merge N --<method> --admin`, using a method the repo allows (`gh api repos/<owner/repo> -q '{squash: .allow_squash_merge, merge: .allow_merge_commit, rebase: .allow_rebase_merge}'`; rde-agentic-system allows only `--merge`/`--rebase`); only with all required checks green, never past a red check. Repo settings, rulesets and branch deletion on GitHub also stay with him.
 
 ```bash
 git -C "$WT" push -u origin "$BRANCH"
