@@ -1,6 +1,6 @@
 # dev-workflow
 
-A Claude Code skill: every code change runs through worktree → plan review → grill → implement → Karpathy review → fix → PR.
+A Claude Code skill: every code change runs through worktree → plan review → grill → implement → draft PR → code review (Matt Pocock + bug check) on the PR ⇄ fix (max 3 rounds).
 
 ## Install
 
@@ -8,5 +8,5 @@ A Claude Code skill: every code change runs through worktree → plan review →
 git clone https://github.com/arne-be/dev-workflow-skill ~/.claude/skills/dev-workflow
 ```
 
-Needs the `overfly-skills` plugin (for `grill-me` and `karpathy-coding-guidelines`) and the `ponytail` plugin.
+Needs the `overfly-skills` plugin (for `grill-me` and `karpathy-coding-guidelines`), the `mattpocock-skills` plugin (for `code-review`) and the `ponytail` plugin.
 Update with `git -C ~/.claude/skills/dev-workflow pull`.
