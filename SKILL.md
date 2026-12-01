@@ -111,6 +111,15 @@ gh pr create --repo <owner/repo> --head "$BRANCH" --base "$BASE" --draft --title
 
 PR body (write to a file in your scratchpad, keep it there: step 6 updates it):
 - **Summary** — what and why, 2–4 bullets
+- **Diagram** — one Mermaid diagram (a ```` ```mermaid ```` block, GitHub renders it) of the most important change, right under the Summary, so a reviewer sees the shape of the change before reading the diff. Draw it from the actual diff, not from the plan. Pick the type by what changed:
+  - a step added, removed or reordered in a flow or pipeline → `flowchart`
+  - who calls whom, or in which order, between services, queues or external systems → `sequenceDiagram`
+  - statuses and their transitions → `stateDiagram-v2`
+  - tables, columns or relations → `erDiagram`
+  - code moved between modules, or dependencies changed → `flowchart` with a `subgraph` per module, before next to after
+  - a mix → draw only the one change a reviewer most needs to understand; never two diagrams
+
+  Show the changed part plus just enough unchanged context to place it, at most ~12 nodes, labelled in domain words rather than file names. Mark what is new or changed with `classDef changed stroke-width:3px,stroke-dasharray:4` (no fill colours: they break in dark mode) and put a one-line legend under the diagram. Quote any label that holds punctuation (`A["parse (5 cols)"]`), or GitHub shows a parse error instead of the diagram. Skip the diagram only when there is nothing to draw (a typo, copy or config value, a one-line fix) and for a pure UI change, where a before/after screenshot does the job.
 - **Impact level** — Low / Medium / High with its one-line reason, and any move up during the task (when and why)
 - **Key decisions** — from the plan's `## Decisions` (only the ones a reviewer should know)
 - **Review** — "review loop running", filled in by step 6
@@ -165,7 +174,7 @@ Whenever this decision ends the loop (the first two cases, or `k = 3`), this rou
 
 When the loop ends and the full checks are green:
 
-1. Update the PR body's **Review** section (`gh pr edit <N> --body-file <file>`) from the files in `$REVIEWS`: rounds run, whether it ended clean or hit the 3-round limit, findings fixed / skipped with reasons per round (the earlier rounds exist only here), and plainly any must-fix still open or last-round fixes that were not reviewed again.
+1. Update the PR body's **Review** section (`gh pr edit <N> --body-file <file>`) from the files in `$REVIEWS`: rounds run, whether it ended clean or hit the 3-round limit, findings fixed / skipped with reasons per round (the earlier rounds exist only here), and plainly any must-fix still open or last-round fixes that were not reviewed again. If the fix rounds changed what the **Diagram** shows, redraw it in the same edit.
 2. Mark it ready: `gh pr ready <N> --repo <owner/repo>`.
 3. Turn on Auto-fix without asking: in the Claude desktop app, call `mcp__ccd_pr__get_status` (bind with `mcp__ccd_pr__bind_pr` if it does not report the PR), then `mcp__ccd_pr__set_monitor` with `auto_fix: true`, `address_comments: true` and the PR's url. Arne wants it on every PR (Code tab has no global default). Outside the desktop app (tools absent), skip this. With Auto-fix on, never poll CI yourself.
 
