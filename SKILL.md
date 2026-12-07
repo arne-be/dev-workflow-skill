@@ -9,7 +9,7 @@ Every code change runs through this pipeline. You (the main session) are the **o
 
 ```
 0. Worktree  →  1. Plan review  →  2. Grill  →  3. Implement  →  4. Draft PR  →  5. Review ⇄ Fix  →  6. Finish PR  →  7. Cleanup  →  8. Learn
-   (you)          (Plan agent)     (subagent)    (subagent)      (you)          (subagents, ≤3×)    (you)            (you)         (you)
+   (you)          (dev-plan)       (dev-grill)   (dev-implement)      (you)          (subagents, ≤3×)    (you)            (you)         (you)
 ```
 
 Run the steps strictly in order; each step's output is the next step's input. Give a one-line status update to the user after each step.
@@ -17,6 +17,22 @@ Run the steps strictly in order; each step's output is the next step's input. Gi
 **Impact level** (Low / Medium / High, step 1) decides how much of the pipeline runs, so small changes stay cheap and risky ones get a human checkpoint. Classify explicitly, say the level in the status update with a one-line reason, and record it in the PR body. **When in doubt, take the higher level. Move up mid-task, never down.**
 
 **Skill split:** ponytail decides *what* gets built (steps 1–3); Karpathy guards *how* it's changed (steps 3 and 5c); Matt Pocock's `code-review` plus a Correctness axis checks it (step 5a). The ponytail plugin's hooks already inject it into every subagent, so the briefs only name it where a step leans on it. The review deliberately uses neither ponytail nor Karpathy, so the implementer isn't reviewed by its own rulebook.
+
+## Agent types (one per step)
+
+Each subagent step has its own agent type. Its file in `agents/` (linked into `~/.claude/agents/`) sets which model runs it, so changing a step's model is one frontmatter line there.
+
+| Step | `subagent_type` |
+|---|---|
+| 1 Plan review | `dev-plan` |
+| 2 Grill | `dev-grill` |
+| 3 Implement, 5c Fix: Medium and High | `dev-implement` |
+| 3 Implement, 5c Fix: Low | `dev-implement-low` |
+| 5a Review sub-agents (Standards, Spec, Correctness) | `dev-review` |
+
+- **Never pass `model` on an `Agent` call.** A per-call model overrides the agent file.
+- Pick the type by the impact level at the moment you spawn. After a move up from Low, spawn a fresh `dev-implement`; don't continue the `dev-implement-low` agent via `SendMessage`.
+- If a `dev-*` type is "not found", stop and tell Arne (the links in `~/.claude/agents/` are missing, or the session predates them). Don't fall back to another type.
 
 ## 0. Set up the worktree (orchestrator)
 
@@ -48,7 +64,7 @@ Never work in the main checkout and never commit to the default branch.
 
 **Every subagent brief must include:** the absolute `$WT` path ("work only inside this directory; use absolute paths or `git -C $WT`"), the `$PLAN` path, the base branch, the build/test/lint commands, and the line "Do not call the advisor tool." (Each advisor call sends the agent's whole context uncached to a more expensive model; the orchestrator is the only one that consults it.)
 
-## 1. Plan review — `Plan` subagent
+## 1. Plan review — `dev-plan` subagent
 
 If the user already has a plan (plan mode, pasted, a ticket), write it to `$PLAN`. Otherwise write a first draft from the request yourself.
 
@@ -63,19 +79,19 @@ Size alone doesn't decide: a 300-line rename inside one module is Low; a one-lin
 | Level | Plan | Grill (step 2) | Human checkpoint | Review (step 5) |
 |---|---|---|---|---|
 | Low | you write a short plan | skip | none | simple (you) |
-| Medium | Plan agent | yes | only for escalations | full (subagent) |
-| High | Plan agent | yes | confirm the plan before step 3 | full (subagent) |
+| Medium | `dev-plan` agent | yes | only for escalations | full (subagent) |
+| High | `dev-plan` agent | yes | confirm the plan before step 3 | full (subagent) |
 
-Low: write `$PLAN` yourself (goal, files to change, the existing pattern it follows, how to verify), skip the Plan agent and step 2, and go to step 3. Medium and High: continue below.
+Low: write `$PLAN` yourself (goal, files to change, the existing pattern it follows, how to verify), skip the `dev-plan` agent and step 2, and go to step 3. Medium and High: continue below.
 
-Launch an `Agent` with `subagent_type: "Plan"`:
+Launch an `Agent` with `subagent_type: "dev-plan"`:
 > Review and improve the implementation plan at `$PLAN` for the codebase at `$WT`. Read the code it touches and the code it should touch but doesn't. Check names, signatures, callers and existing patterns against the real code. Load the skill `ponytail:ponytail` and run each planned change through its ladder (needed at all? already in this codebase? stdlib/platform? installed dependency?); name the existing helper, pattern or dependency each step reuses, and cut steps nobody asked for. For a change inside a multi-step pipeline, trace what the earlier steps have already done to the data when the new step runs, and make the success criteria include at least one test with the realistic input shape (not a mock that skips those earlier steps). Return the full revised plan in markdown: goal, success criteria (how we'll verify it works), step-by-step changes with file paths, risks, and a list of open questions. Don't implement anything.
 
-The Plan agent is read-only — write its returned plan to `$PLAN` yourself.
+The `dev-plan` agent is read-only — write its returned plan to `$PLAN` yourself.
 
-## 2. Grill the plan — general-purpose subagent
+## 2. Grill the plan — `dev-grill` subagent
 
-Launch an `Agent` (general-purpose):
+Launch an `Agent` with `subagent_type: "dev-grill"`:
 > Load the skill `overfly-skills:grill-me` via the Skill tool and apply it to the plan at `$PLAN` (codebase at `$WT`, use its code-rigour section).
 > Also apply `ponytail:ponytail` at its **ultra** level: besides "how does this break?", ask of every step "does the need justify this?" and cut or shrink what it doesn't.
 > **You are running autonomously: do not call AskUserQuestion.** Play both sides: for every question grill-me would ask, investigate the code and answer it yourself with the option you'd recommend and a one-line reason. Resolve every open question in the plan the same way.
@@ -87,14 +103,14 @@ If there are escalations: ask the user with `AskUserQuestion` (recommended optio
 
 High: before step 3, show the user the plan in a few lines (goal, what changes, the High trigger, risks) and ask with `AskUserQuestion` to confirm it or change it. Fold the answer into `$PLAN`.
 
-## 3. Implement — general-purpose subagent
+## 3. Implement — `dev-implement` subagent
 
-Launch an `Agent` (general-purpose):
+Launch an `Agent` with `subagent_type: "dev-implement"` (Low: `"dev-implement-low"`):
 > Implement the plan at `$PLAN` in the worktree `$WT` (branch `$BRANCH`). Follow the plan; if reality forces a deviation, make the smallest sensible one and note it. Follow `ponytail:ponytail` (full level) for the code itself: reuse before writing, smallest complete diff, every caller covered. Also load `overfly-skills:karpathy-coding-guidelines` and keep to its Surgical Changes rule: match the surrounding code style, don't touch adjacent code, every changed line traces to the plan. Verify against the plan's success criteria with targeted checks: the tests for the files you touched, plus the app/script where relevant. Don't run the full test suite, typecheck or build; the orchestrator runs those once, alongside the review. Commit in logical commits on `$BRANCH` (don't push). The plan is classified `<level>`; if the work turns out to need more (another module, a different approach, or schema / API contract / auth / secrets / infra / dependencies when the level isn't High), stop there and report it instead of finishing. Reply with: what changed (files), deviations from the plan, verification commands and their results, anything left unverified.
 
 **UI trigger.** The task is a *UI change* when the plan or diff touches design files (`.vue`, `.tsx`, `.jsx`, `.svelte`, `.astro`, `.html`, `.css`, `.scss`, `.less`) **and** the repo holds a `DESIGN.md` or `PRODUCT.md` (the folder holding them is the impeccable project root). Skipped otherwise: impeccable is heavy and adds nothing to backend work. For a UI change, add to the implementer brief: "Load the skill `impeccable:impeccable`. Read the project's `PRODUCT.md` and `DESIGN.md` and its `craft-floor` reference before any UI edit. New or changed styles use DESIGN.md's tokens, never a near-miss value, and respect its named rules and Don'ts. This is a refinement of the existing UI: don't run impeccable's design-changing commands (polish, bolder, …) or start its world/comp flow."
 
-If the implementer stops on a bigger-than-planned change: move the level up, run the steps the new level adds (plan review and grill, the High checkpoint), then send the implementer back to continue.
+If the implementer stops on a bigger-than-planned change: move the level up, run the steps the new level adds (plan review and grill, the High checkpoint), then continue with a fresh `dev-implement` agent (brief it with what the first one reported; a Low implementer is not sent back).
 
 ## 4. Open a draft PR (orchestrator)
 
@@ -140,6 +156,7 @@ Each round: the review writes its findings to `$REVIEWS/review-<k>.md`, then a f
 
 The review uses Matt Pocock's two-axis review: **Standards** (the repo's documented coding standards plus Fowler's smell baseline) and **Spec** (does the diff do what the plan asked, no more, no less). Pocock doesn't hunt bugs, so add a third axis, **Correctness**, as one more sub-agent spawned in the same parallel batch. You run it yourself: load the skill via the Skill tool and follow its process, which spawns the Standards and Spec sub-agents in parallel with fresh context. Answer its questions yourself, never ask the user:
 
+- Sub-agent type: spawn all three (Standards, Spec, Correctness) with `subagent_type: "dev-review"`.
 - Fixed point: `origin/$BASE`; run its git commands with `git -C $WT`.
 - Spec: `$PLAN`, plus the ticket if the task came from one.
 - Correctness sub-agent brief: the diff command, commit list and `$PLAN`, plus: "Find bugs in this diff. Read the connected code, not only the hunks: callers, the data that reaches the changed code, error paths. Report (a) bugs: each with the concrete input or state that triggers it and the wrong result or crash; (b) verification gaps: a plan success criterion with no real check behind it, or a test that mocks away the thing it claims to test (targeted checks are expected; the full suite runs separately); (c) code that reimplements an existing helper, the stdlib or an installed dependency (name it). Only findings you can back with a concrete scenario or a pointer; no style comments. Under 400 words."
@@ -166,7 +183,9 @@ Write the aggregated report to `$REVIEWS/review-<k>.md`. Format: heading `## Cod
 
 Whenever this decision ends the loop (the first two cases, or `k = 3`), this round's review is the last one: post it as the PR's single review comment with `gh pr comment <N> --repo <owner/repo> --body-file $REVIEWS/review-<k>.md`. Post it before running that last fix, so the comment shows what the fix answers. Never post an earlier round.
 
-### 5c. Fix — general-purpose subagent
+### 5c. Fix — `dev-implement` subagent
+
+Launch an `Agent` with `subagent_type: "dev-implement"` (Low: `"dev-implement-low"`), new each round:
 
 > In worktree `$WT` (branch `$BRANCH`), apply the findings of the review at `$REVIEWS/review-<k>.md`. <Add any failing full-check output here.> Fix all must-fix and should-fix items from every section (Standards, Spec, Correctness, and Design when present); fix nits only if trivial. If you disagree with a finding, skip it and say why. Before you extract, move or merge a helper into a shared place, grep the whole repo for an existing exported one and reuse it (PINKSUN-1735: a 'consolidate the duplicates' finding produced a third copy of `germanDate`, which Arne caught in review). Keep to Karpathy's Surgical Changes rule: change only what the findings require, nothing adjacent. Re-run the targeted checks for the files you changed (not the full suite). Commit the fixes and push (`git -C $WT push`). Then write `$REVIEWS/fixes-<k>.md`, heading `## Fixes — round <k>/3`, listing each finding as fixed (with the commit) or skipped (with the reason), plus the verification results. Do not comment on the PR. Reply with the same list.
 
