@@ -14,7 +14,7 @@ Every code change runs through this pipeline. You (the main session) are the **o
 
 Run the steps strictly in order; each step's output is the next step's input. Give a one-line status update to the user after each step.
 
-**Impact level** (Low / Medium / High, step 1) decides how much of the pipeline runs, so small changes stay cheap and risky ones get a human checkpoint. Classify explicitly, say the level in the status update with a one-line reason, and record it in the PR body. **When in doubt, take the higher level. Move up mid-task, never down.**
+**Impact level** (Docs-only / Low / Medium / High, step 1) decides how much of the pipeline runs, so small changes stay cheap and risky ones get a human checkpoint. Classify explicitly, say the level in the status update with a one-line reason, and record it in the PR body. **When in doubt, take the higher level. Move up mid-task, never down.**
 
 **Skill split:** ponytail decides *what* gets built (steps 1–3); Karpathy guards *how* it's changed (steps 3 and 5c); Matt Pocock's `code-review` plus a Correctness axis checks it (step 5a). The ponytail plugin's hooks already inject it into every subagent, so the briefs only name it where a step leans on it. The review deliberately uses neither ponytail nor Karpathy, so the implementer isn't reviewed by its own rulebook.
 
@@ -73,14 +73,18 @@ If the user already has a plan (plan mode, pasted, a ticket), write it to `$PLAN
 - **High:** blast radius or hard to reverse. Any one is enough and overrides everything else: data schema, migration or stored data; a public API or a contract between services; auth, security, secrets, money or personal data; infrastructure, CI, deploy or dependencies; a new service or app; any effect a `git revert` doesn't undo (external systems, sent messages, deleted data).
 - **Medium:** uncertainty or spread. Any one: a new feature, function, endpoint or screen; a refactor; touches more than one module or subsystem; more than one sensible approach, open questions, or no existing pattern to follow.
 - **Low:** none of the above. One module, an existing pattern, a clear approach: a typo, copy or config value, a bug with a known root cause, a small addition that copies existing code.
+- **Docs-only:** Low, and the diff touches only prose files (`.md`, `.mdx`, `.txt`): no code, config, CI or generated file. Agent instructions (`CLAUDE.md`, `.claude/rules/`, skills) count as prose. One non-prose file makes it Low.
 
 Size alone doesn't decide: a 300-line rename inside one module is Low; a one-line change to an auth check is High.
 
 | Level | Plan | Grill (step 2) | Human checkpoint | Review (step 5) |
 |---|---|---|---|---|
+| Docs-only | none | skip | none | you read your own diff |
 | Low | you write a short plan | skip | none | simple (you) |
 | Medium | `dev-plan` agent | yes | only for escalations | full (subagent) |
 | High | `dev-plan` agent | yes | confirm the plan before step 3 | full (subagent) |
+
+Docs-only: no subagents and no `$PLAN` or `$REVIEWS` (a `dev-implement-low` agent cost ~109k tokens for a two-line rule edit, rde-agentic-system #2236). Keep step 0's worktree, without installing dependencies. Make the edit and commit it yourself, read the diff once, run only the checks that read prose (a docs or context-size ratchet, a privacy check), push, and open the PR ready, not as a draft: body with Summary, Impact level and Verification, no review comment. Then turn on Auto-fix (step 6.3); steps 7 and 8 apply as usual. If the change turns out to need a non-prose file, move to Low.
 
 Low: write `$PLAN` yourself (goal, files to change, the existing pattern it follows, how to verify), skip the `dev-plan` agent and step 2, and go to step 3. Medium and High: continue below.
 
